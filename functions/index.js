@@ -100,6 +100,7 @@ async function onRecordWrite(objectKey, event) {
 // Who the SMS goes to: the lead itself, or the job's primary contact (mobile first), falling back to the account.
 async function recipientOf(objectKey, r) {
   if (objectKey === 'leads') return { name: r.firstName || r.lastName || '', phone: r.phone }
+  if (objectKey === 'contacts') return { name: r.firstName || r.lastName || '', phone: r.mobile || r.phone }
   const contact = r.contactId ? (await db.doc(`crm_contacts/${r.contactId}`).get()).data() : null
   const account = r.accountId ? (await db.doc(`crm_accounts/${r.accountId}`).get()).data() : null
   return {
@@ -109,7 +110,9 @@ async function recipientOf(objectKey, r) {
 }
 
 const recordName = (objectKey, r) =>
-  objectKey === 'leads' ? [r.firstName, r.lastName].filter(Boolean).join(' ') || r.company || '' : r.name || ''
+  objectKey === 'leads' ? r.fullName || [r.firstName, r.lastName].filter(Boolean).join(' ') || r.company || ''
+    : objectKey === 'contacts' ? [r.firstName, r.lastName].filter(Boolean).join(' ')
+      : r.name || ''
 
 /* ---------------- Staff actions ---------------- */
 
@@ -170,6 +173,57 @@ export const smsSend = onCall({ secrets: [SMTZ_API_KEY] }, async (req) => {
   })
   if (!claimed) return { status: 'scheduled', scheduledFor: nextSendWindow(now) }
   return deliver(ref, claimed)
+})
+
+// A message staff write themselves from a lead, contact or job ("SMS" tab in the activity panel).
+// Writing and pressing Send is the approval, so it goes out straight away (or at 08:00 if they choose).
+// data: { requestId, relatedType, relatedId, content, phone, when? }. requestId makes a double-click send once.
+const COMPOSE_TYPES = ['leads', 'contacts', 'opportunities']
+export const smsCompose = onCall({ secrets: [SMTZ_API_KEY] }, async (req) => {
+  const [user, admin] = await requireStaff(req)
+  const { requestId, relatedType, relatedId, when } = req.data || {}
+  const content = String(req.data?.content ?? '').trim()
+  const phone = normalizePhone(req.data?.phone)
+  if (!/^[\w-]{8,64}$/.test(String(requestId || ''))) throw new HttpsError('invalid-argument', 'Missing request id.')
+  if (!COMPOSE_TYPES.includes(relatedType) || !relatedId) throw new HttpsError('invalid-argument', 'Unknown record.')
+  if (!content) throw new HttpsError('invalid-argument', 'The message is empty.')
+  if (content.length > 1600) throw new HttpsError('invalid-argument', 'The message is too long (1600 characters max).')
+  if (!phone) throw new HttpsError('invalid-argument', 'Enter a valid Tanzanian mobile number, e.g. 0712 345 678.')
+
+  const snap = await db.doc(`crm_${relatedType}/${relatedId}`).get()
+  if (!snap.exists) throw new HttpsError('not-found', 'This record no longer exists.')
+  const r = snap.data()
+  if (!admin && r.ownerId !== user.uid) throw new HttpsError('permission-denied', 'You can only text clients on your own records.')
+  const now = Date.now()
+  if (!when && inQuietHours(now)) {
+    throw new HttpsError('failed-precondition', 'It is outside sending hours (08:00–20:00).', { reason: 'quiet-hours', next: nextSendWindow(now) })
+  }
+
+  const to = await recipientOf(relatedType, r)
+  const ref = db.collection(SMS).doc(`manual-${requestId}`)
+  const scheduledFor = when === 'schedule' ? nextSendWindow(now) : null
+  const draft = {
+    kind: 'manual', group: 'manual', label: 'Custom message',
+    relatedType, relatedId, recordName: recordName(relatedType, r),
+    accountId: relatedType === 'leads' ? null : r.accountId || null,
+    ownerId: r.ownerId || user.uid, ownerName: r.ownerName || user.name,
+    recipientName: to.name, phone, phoneValid: true, content, meta: {},
+    sentContent: content, sentPhone: phone, phoneEdited: false, contentEdited: false,
+    approvedBy: user, approvedAt: now, attempts: 0, error: null,
+    createdAt: now, updatedAt: now, expiresAt: now, campaignId: null, deliveryStatus: null,
+    ...(scheduledFor
+      ? { status: 'scheduled', scheduledFor, approvalSig: approvalSig(ref.id, phone, content, scheduledFor) }
+      : { status: 'sending', sendingAt: now }),
+  }
+  try {
+    await ref.create(draft)
+  } catch (err) {
+    if (err.code !== 6) throw err // 6 = ALREADY_EXISTS: the same click arrived twice; report what the first one did
+    const existing = (await ref.get()).data()
+    return { status: existing.status, scheduledFor: existing.scheduledFor || null }
+  }
+  if (scheduledFor) return { status: 'scheduled', scheduledFor }
+  return deliver(ref, draft)
 })
 
 export const smsCancel = onCall(async (req) => {

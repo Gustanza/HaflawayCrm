@@ -1,11 +1,11 @@
-import { reactive } from 'vue'
+import { reactive, computed } from 'vue'
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, updateProfile } from 'firebase/auth'
 import {
   collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc, setDoc, writeBatch, query, where,
 } from 'firebase/firestore'
 import { httpsCallable } from 'firebase/functions'
 import { auth, db, functions } from '../fireCreds.js'
-import { OBJECTS, stageProbability, recordName, splitFullName, WON_STAGE } from './meta/objects.js'
+import { OBJECTS, stageProbability, recordName, splitFullName, WON_STAGE, setLeadTaskLookup } from './meta/objects.js'
 import { todayISO, addDaysISO } from './format.js'
 
 const num = (v) => Number(v) || 0
@@ -32,6 +32,18 @@ export const store = reactive({
   sms: [], // open SMS drafts (pending, sending, scheduled, failed): a rep's own, or the whole team's for an admin
   ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])),
 })
+
+// Tasks grouped by the lead they're on, for each lead's follow-up status (Next Task column, lead page).
+const tasksByLead = computed(() => {
+  const m = new Map()
+  for (const t of store.tasks) {
+    if (t.relatedType !== 'leads' || !t.relatedId) continue
+    if (!m.has(t.relatedId)) m.set(t.relatedId, [])
+    m.get(t.relatedId).push(t)
+  }
+  return m
+})
+setLeadTaskLookup((id) => tasksByLead.value.get(id) || [])
 
 /* ---------------- Auth ---------------- */
 
@@ -395,6 +407,12 @@ export async function convertLead(lead, { accountId, accountName, createOpportun
 // when: undefined (send now, refused during quiet hours) | 'now' (send anyway) | 'schedule' (next 08:00)
 export async function sendSms(id, { content, phone, when }) {
   const res = await httpsCallable(functions, 'smsSend')({ id, content, phone, when })
+  return res.data
+}
+
+// A custom SMS written by staff on a lead, contact or job. requestId: one per message, so a double-click sends once.
+export async function composeSms({ requestId, relatedType, relatedId, content, phone, when }) {
+  const res = await httpsCallable(functions, 'smsCompose')({ requestId, relatedType, relatedId, content, phone, when })
   return res.data
 }
 

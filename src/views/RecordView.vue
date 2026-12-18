@@ -11,6 +11,7 @@ import RecordTable from '../components/RecordTable.vue'
 import RecordFormModal from '../components/RecordFormModal.vue'
 import DeleteModal from '../components/DeleteModal.vue'
 import ConvertLeadModal from '../components/ConvertLeadModal.vue'
+import UnqualifyLeadModal from '../components/UnqualifyLeadModal.vue'
 import ChangeOwnerModal from '../components/ChangeOwnerModal.vue'
 import { store, getRecord, updateRecord, changedFields, toast, isAdmin } from '../store.js'
 import { OBJECTS, fieldDef, recordName, isClosedStage, owes } from '../meta/objects.js'
@@ -35,6 +36,7 @@ const tab = ref(meta.related ? 'related' : 'details')
 const editOpen = ref(false)
 const deleteOpen = ref(null) // snapshot of the record being deleted
 const convertOpen = ref(false)
+const unqualifyOpen = ref(false)
 const ownerOpen = ref(false)
 const newRelated = ref(null) // { object, defaults }
 
@@ -110,6 +112,9 @@ const oppTotals = computed(() => {
         </div>
         <span class="spacer" />
         <div class="row">
+          <button v-if="object === 'leads' && !['Converted', 'Unqualified'].includes(record.status)" class="btn" @click="unqualifyOpen = true">
+            <Icon name="close" /> Mark Unqualified
+          </button>
           <button v-if="object === 'leads' && record.status !== 'Converted'" class="btn" @click="convertOpen = true">
             <Icon name="convert" /> Convert
           </button>
@@ -137,6 +142,12 @@ const oppTotals = computed(() => {
       <RouterLink v-if="record.convertedContactId" :to="`/o/contacts/${record.convertedContactId}`" class="alert-link">View contact</RouterLink>
       <RouterLink v-if="record.convertedAccountId" :to="`/o/accounts/${record.convertedAccountId}`" class="alert-link">View account</RouterLink>
       <RouterLink v-if="record.convertedOpportunityId" :to="`/o/opportunities/${record.convertedOpportunityId}`" class="alert-link">View opportunity</RouterLink>
+    </div>
+
+    <div v-if="object === 'leads' && record.status === 'Unqualified'" class="alert info">
+      <Icon name="info" />
+      <span>This lead is unqualified<template v-if="record.unqualifiedReason">: {{ record.unqualifiedReason }}</template>.
+        Pick a stage on the status bar to reopen it.</span>
     </div>
 
     <PathBar v-if="meta.path" :object="object" :record="record" @convert="convertOpen = true" />
@@ -230,6 +241,7 @@ const oppTotals = computed(() => {
     <RecordFormModal v-if="newRelated" :object="newRelated.object" :defaults="newRelated.defaults"
       @close="newRelated = null" @saved="newRelated = null" />
     <ConvertLeadModal v-if="convertOpen" :lead="record" @close="convertOpen = false" />
+    <UnqualifyLeadModal v-if="unqualifyOpen" :lead="record" @close="unqualifyOpen = false" />
     <ChangeOwnerModal v-if="ownerOpen" :object="object" :record="record" @close="ownerOpen = false" />
   </div>
 

@@ -30,6 +30,47 @@ export function compareTasks(a, b) {
   return (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1)
 }
 
+// ---- Lead follow-up: what's planned next for a lead, read from the tasks on it ----
+// store.js registers the task lookup (importing the store here would be circular).
+let tasksOfLead = () => []
+export const setLeadTaskLookup = (fn) => (tasksOfLead = fn)
+export const SOON_DAYS = 2 // "Due soon" = the next 2 days
+const CLOSED_LEADS = ['Converted', 'Unqualified']
+const addDays = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); const x = new Date(y, m - 1, d + n); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}` }
+
+// One state per lead, from its most urgent open task (any owner's):
+//   open leads   → overdue | today | soon | scheduled | needsStep (reason: undated task, follow-up stopped, never actioned)
+//   closed leads → leftover (open tasks still hanging on a converted/unqualified lead), else nothing
+// Returns null when there is nothing to flag (closed and tidy, or a lead created less than a day ago).
+export function followUp(lead) {
+  const tasks = tasksOfLead(lead.id)
+  const open = tasks.filter((t) => t.status !== 'Completed').sort(compareTasks)
+  const task = open[0]
+  const more = Math.max(0, open.length - 1)
+  if (CLOSED_LEADS.includes(lead.status)) return task ? { key: 'leftover', task, more } : null
+  if (task) {
+    if (!task.dueDate) return { key: 'needsStep', reason: 'undated', task, more }
+    if (isTaskOverdue(task)) return { key: 'overdue', task, more }
+    const t = today()
+    if (task.dueDate === t) return { key: 'today', task, more }
+    return { key: task.dueDate <= addDays(t, SOON_DAYS) ? 'soon' : 'scheduled', task, more }
+  }
+  const lastDone = tasks.reduce((latest, t) => Math.max(latest, t.updatedAt || 0), 0)
+  if (lastDone) return { key: 'needsStep', reason: 'stopped', since: lastDone }
+  if ((lead.createdAt || 0) > clock.value - DAY) return null // brand-new: give it a day before nagging
+  return { key: 'needsStep', reason: 'never' }
+}
+export const FOLLOW_UP_RANK = { overdue: 0, today: 1, soon: 2, scheduled: 3, needsStep: 4, leftover: 5 }
+
+export const UNQUALIFIED_REASONS = ['Went with another vendor', 'Too expensive', 'Event cancelled / postponed', 'No response',
+  'Just enquiring', 'Wrong number / duplicate', 'Other']
+// Lead heat. solid/ink = the Rating pill; tint/hover/edge = the whole row in lead lists, so hot leads stand out.
+export const RATING_COLORS = {
+  'Red Hot': { solid: '#1b6b33', ink: '#fff', tint: '#d6eedc', hover: '#c3e6cc', edge: '#1b6b33' },
+  Hot: { solid: '#2b8a49', ink: '#fff', tint: '#ecf8ef', hover: '#dcf2e2', edge: '#3ba755' },
+  Warm: { solid: '#f2c230', ink: '#3d2b00', tint: '#fff9e3', hover: '#fdf0c2', edge: '#e0ad00' },
+  Cold: { solid: '#5f7d95', ink: '#fff', tint: '#f1f5f8', hover: '#e3eaf0', edge: '#8aa2b5' },
+}
 export const LEAD_SOURCES = ['WhatsApp', 'Instagram', 'Facebook', 'TikTok', 'Referral', 'Repeat Customer', 'Agent / Partner', 'Event / Kikao', 'Phone Call', 'Walk-in', 'Website', 'Other']
 export const SERVICES = ['Kadi za Michango', 'SMS Reminder za Michango', 'Kadi za Mwaliko wa Kamati', 'Save the Date', 'Invitation Card',
   'Invitation + RSVP / QR Check-in', 'Full Package (Michango + Invitations)', 'Thank You Message', 'Other']
@@ -78,8 +119,10 @@ export const OBJECTS = {
       { key: 'phone', label: 'Phone', type: 'phone' },
       { key: 'status', label: 'Lead Status', type: 'picklist', required: true, default: 'New',
         options: ['New', 'Working', 'Nurturing', 'Unqualified', 'Converted'] },
+      { key: 'unqualifiedReason', label: 'Unqualified Reason', type: 'picklist', options: UNQUALIFIED_REASONS },
       { key: 'source', label: 'Lead Source', type: 'picklist', options: LEAD_SOURCES },
-      { key: 'rating', label: 'Rating', type: 'picklist', options: ['Hot', 'Warm', 'Cold'] },
+      // `ordered`: sorts hottest first (option order), not alphabetically.
+      { key: 'rating', label: 'Rating', type: 'picklist', options: Object.keys(RATING_COLORS), colors: RATING_COLORS, ordered: true },
       { key: 'eventType', label: 'Event Type', type: 'picklist', options: EVENT_TYPES },
       { key: 'eventDate', label: 'Event Date', type: 'date' },
       { key: 'service', label: 'Service Interested In', type: 'picklist', options: SERVICES },
@@ -87,8 +130,10 @@ export const OBJECTS = {
       { key: 'region', label: 'Region', type: 'picklist', options: REGIONS },
       { key: 'description', label: 'Description', type: 'textarea', wide: true },
     ],
-    listColumns: ['name', 'company', 'phone', 'eventType', 'eventDate', 'status', 'ownerName'],
-    highlights: ['company', 'phone', 'eventType', 'eventDate', 'ownerName'],
+    listColumns: ['name', 'company', 'phone', 'eventType', 'eventDate', 'status', 'followUp', 'ownerName'],
+    rowTone: (r) => RATING_COLORS[r.rating], // tint the whole row by rating
+    nameBadge: 'rating', // ...and show the rating pill beside the name (no extra column, so the list still fits)
+    highlights: ['followUp', 'rating', 'company', 'phone', 'eventType', 'eventDate', 'ownerName'],
     path: { field: 'status', stages: ['New', 'Working', 'Nurturing', 'Converted'] },
     calendar: {
       dateField: 'eventDate',
@@ -100,8 +145,13 @@ export const OBJECTS = {
       { key: 'open', label: 'Open Leads', filter: (r) => !['Converted', 'Unqualified'].includes(r.status) },
       { key: 'mine', label: 'My Open Leads', filter: (r, u) => isMine(r, u) && !['Converted', 'Unqualified'].includes(r.status) },
       { key: 'all', label: 'All Leads', filter: () => true },
+      { key: 'hot', label: 'Hot Leads', filter: (r) => ['Red Hot', 'Hot'].includes(r.rating) && !['Converted', 'Unqualified'].includes(r.status),
+        sort: (a, b) => (a.rating === b.rating ? (b.updatedAt || 0) - (a.updatedAt || 0) : a.rating === 'Red Hot' ? -1 : 1) },
       { key: 'recent', label: 'Recently Created', filter: isRecent },
       { key: 'converted', label: 'Converted Leads', filter: (r) => r.status === 'Converted' },
+      { key: 'overdue', label: 'Overdue Follow-ups', filter: (r) => followUp(r)?.key === 'overdue',
+        sort: (a, b) => taskDueAt(followUp(a).task) - taskDueAt(followUp(b).task) }, // most overdue first
+      { key: 'nextStep', label: 'Needs a Next Step', filter: (r) => followUp(r)?.key === 'needsStep' },
     ],
   },
 
@@ -263,6 +313,7 @@ export function fieldDef(objectKey, fieldKey) {
   const own = OBJECTS[objectKey].fields.find((f) => f.key === fieldKey)
   if (own) return own
   if (fieldKey === 'name') return { key: 'name', label: OBJECTS[objectKey].label + ' Name', type: 'name' }
+  if (fieldKey === 'followUp') return { key: 'followUp', label: 'Next Task', type: 'followUp' }
   if (fieldKey === 'ownerName') return { key: 'ownerName', label: OBJECTS[objectKey].label + ' Owner', type: 'text' }
 }
 

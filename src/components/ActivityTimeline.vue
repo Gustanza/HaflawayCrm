@@ -3,6 +3,7 @@
 import { ref, reactive, computed } from 'vue'
 import Icon from './Icon.vue'
 import ObjectIcon from './ObjectIcon.vue'
+import SmsComposer from './SmsComposer.vue'
 import { store, createRecord, updateRecord, deleteRecord, logActivity, toast } from '../store.js'
 import { date, dateTime, dueLabel } from '../format.js'
 import { compareTasks, isTaskOverdue } from '../meta/objects.js'
@@ -10,6 +11,8 @@ import { compareTasks, isTaskOverdue } from '../meta/objects.js'
 const props = defineProps({ object: String, recordId: String })
 
 const tab = ref('call')
+// Clients can be texted from leads, contacts and jobs.
+const canSms = ['leads', 'contacts', 'opportunities'].includes(props.object)
 const form = reactive({ subject: '', body: '', dueDate: '', dueTime: '' })
 const busy = ref(false)
 
@@ -95,8 +98,10 @@ const VERB = { call: 'logged a call', note: 'added a note', system: '', task: 'h
         <button class="ctab" :class="{ active: tab === 'call' }" @click="tab = 'call'"><ObjectIcon object="call" size="small" /> Log a Call</button>
         <button class="ctab" :class="{ active: tab === 'task' }" @click="tab = 'task'"><ObjectIcon object="tasks" size="small" /> New Task</button>
         <button class="ctab" :class="{ active: tab === 'note' }" @click="tab = 'note'"><ObjectIcon object="note" size="small" /> Note</button>
+        <button v-if="canSms" class="ctab" :class="{ active: tab === 'sms' }" @click="tab = 'sms'"><ObjectIcon object="sms" size="small" /> SMS</button>
       </div>
-      <form class="composer-form" @submit.prevent="submit">
+      <SmsComposer v-if="tab === 'sms'" :object="object" :record-id="recordId" />
+      <form v-else class="composer-form" @submit.prevent="submit">
         <input v-model="form.subject" class="input" :placeholder="tab === 'call' ? 'Subject (e.g. Discovery call)' : tab === 'task' ? 'Subject (e.g. Send proposal)' : 'Title'" />
         <div v-if="tab === 'task'" class="when">
           <input v-model="form.dueDate" class="input" type="date" aria-label="Due date" />
